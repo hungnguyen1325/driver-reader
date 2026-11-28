@@ -1,0 +1,307 @@
+:root {
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  color: #1a1a1a;
+  background-color: #f3f3f3;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background-color: #f3f3f3;
+  overflow: hidden;
+}
+
+.app-root {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  padding: 12px;
+  gap: 8px;
+}
+
+.card {
+  background: #ffffff;
+  border: 1px solid #e5e5e5;
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+
+.port-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.port-label {
+  width: 84px;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: #5f5f5f;
+}
+
+.status-row {
+  display: flex;
+  align-items: center;
+  min-height: 18px;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin: 0 8px 0 2px;
+  flex-shrink: 0;
+}
+
+.status-dot.connected {
+  background-color: #0f7b0f;
+}
+
+.status-dot.disconnected {
+  background-color: #c42b1c;
+}
+
+.status-msg {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1a1a1a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-badge {
+  font-size: 11px;
+  font-weight: 700;
+  color: #0067c0;
+  margin-left: 6px;
+  flex-shrink: 0;
+}
+
+.paused-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: #9a6700;
+  background-color: #fff8c5;
+  border: 1px solid #e3c86c;
+  border-radius: 4px;
+  padding: 1px 6px;
+  margin-left: 6px;
+  flex-shrink: 0;
+}
+
+.btn-probe {
+  color: #1a1a1a;
+  background-color: #f9f9f9;
+}
+
+.btn-mark-scale {
+  margin-left: auto;
+  height: 20px;
+  padding: 0 7px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #7d4e00;
+  background-color: #fff8e6;
+  border: 1px solid #e6c67c;
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.btn-mark-scale:hover {
+  background-color: #ffefc2;
+}
+
+.excluded-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed #ebebeb;
+  flex-wrap: wrap;
+}
+
+.excluded-label {
+  font-size: 11px;
+  color: #777777;
+}
+
+.excluded-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.scale-chip {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #8a5300;
+  background-color: #fff4d6;
+  border: 1px solid #e3c06c;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.scale-chip:hover {
+  background-color: #ffe8ad;
+}
+
+.config-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 14px;
+  row-gap: 6px;
+  align-items: center;
+}
+
+.section-divider {
+  height: 1px;
+  background-color: #eeeeee;
+  margin: 8px 0;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.field-label {
+  width: 72px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: #5f5f5f;
+}
+
+.flex-1 {
+  flex: 1;
+  min-width: 0;
+}
+
+.modern-select {
+  height: 28px;
+  padding: 2px 6px;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 12px;
+  color: #1a1a1a;
+  background-color: #ffffff;
+  border: 1px solid #cccccc;
+  border-radius: 4px;
+  outline: none;
+  cursor: pointer;
+}
+
+.modern-select:hover {
+  border-color: #999999;
+}
+
+.modern-select:focus {
+  border-color: #0067c0;
+}
+
+.modern-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 4px;
+  border: 1px solid #cccccc;
+  background-color: #ffffff;
+  color: #1a1a1a;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.modern-btn:hover:not(:disabled) {
+  border-color: #0067c0;
+  background-color: #f6f6f6;
+}
+
+.modern-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.btn-connect {
+  color: #0067c0;
+  border-color: #b7d7f4;
+  background-color: #f3f9ff;
+}
+
+.btn-disconnect {
+  color: #c42b1c;
+  border-color: #f0c2be;
+  background-color: #fff6f5;
+}
+
+.checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 2px;
+  font-size: 12px;
+  color: #5f5f5f;
+  cursor: pointer;
+  min-height: 24px;
+}
+
+.checkbox-field input[type="checkbox"] {
+  margin: 0;
+  accent-color: #0067c0;
+  cursor: pointer;
+}
+
+.last-scan-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.last-scan-label {
+  font-size: 12px;
+  color: #5f5f5f;
+  flex-shrink: 0;
+}
+
+.last-scan-value {
+  flex: 1;
+  min-width: 0;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  color: #1a1a1a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: text;
+}
+
+.last-scan-value.empty {
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: #888888;
+  font-style: italic;
+}
+
+.btn-copy {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 11px;
+}
