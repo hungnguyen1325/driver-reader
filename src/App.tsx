@@ -291,9 +291,13 @@ function App() {
           {settings.Port && (
             <button
               type="button"
+              tabIndex={-1}
               className="btn-mark-scale"
               title={`Đánh dấu ${settings.Port} là cổng cân để ẩn và chuyển sang cổng khác`}
-              onClick={() => handleTogglePortExcluded(settings.Port, true)}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleTogglePortExcluded(settings.Port, true);
+              }}
             >
               Ẩn cổng cân
             </button>

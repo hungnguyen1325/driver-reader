@@ -14,6 +14,51 @@ use crate::settings;
 
 type StatusCallback = Arc<dyn Fn(ConnectionStatus) + Send + Sync>;
 
+const SCALE_STREAK_THRESHOLD: u32 = 3;
+const SCALE_STREAK_MIN_SPAN: Duration = Duration::from_millis(150);
+const SCALE_STREAK_WINDOW: Duration = Duration::from_secs(4);
+
+#[derive(Default)]
+struct ScaleStreak {
+    port: String,
+    count: u32,
+    started_at: Option<Instant>,
+}
+
+impl ScaleStreak {
+    fn reset(&mut self) {
+        self.port.clear();
+        self.count = 0;
+        self.started_at = None;
+    }
+
+    /// Records a scale-like frame at `now` and returns `(count, should_mark_port_as_scale)`.
+    /// Requires at least `SCALE_STREAK_THRESHOLD` consecutive frames spread over at least
+    /// `SCALE_STREAK_MIN_SPAN` within `SCALE_STREAK_WINDOW` so a single multi-line scan
+    /// or isolated barcode never blacklists the scanner port.
+    fn record_at(&mut self, port_name: &str, now: Instant) -> (u32, bool) {
+        let expired = self
+            .started_at
+            .map(|start| now.saturating_duration_since(start) > SCALE_STREAK_WINDOW)
+            .unwrap_or(true);
+
+        if !self.port.eq_ignore_ascii_case(port_name) || expired {
+            self.port = port_name.to_string();
+            self.count = 1;
+            self.started_at = Some(now);
+            return (1, false);
+        }
+
+        self.count += 1;
+        let span = self
+            .started_at
+            .map(|start| now.saturating_duration_since(start))
+            .unwrap_or_default();
+        let should_mark = self.count >= SCALE_STREAK_THRESHOLD && span >= SCALE_STREAK_MIN_SPAN;
+        (self.count, should_mark)
+    }
+}
+
 struct ActivePort {
     stop_flag: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
@@ -26,6 +71,7 @@ struct ServiceInner {
     active: Option<ActivePort>,
     sibling_ports: Vec<String>,
     detected_scale_ports: Vec<String>,
+    scale_streak: ScaleStreak,
     last_scan: Option<String>,
     last_scan_at: Option<Instant>,
     manual_disconnect: bool,
@@ -54,6 +100,7 @@ impl SerialPortService {
                 active: None,
                 sibling_ports: Vec::new(),
                 detected_scale_ports: Vec::new(),
+                scale_streak: ScaleStreak::default(),
                 last_scan: None,
                 last_scan_at: None,
                 manual_disconnect: false,
@@ -563,6 +610,7 @@ impl SerialPortService {
     fn close_port_internal(&self) {
         let active = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            guard.scale_streak.reset();
             guard.active.take()
         };
         if let Some(mut ap) = active {
@@ -650,17 +698,26 @@ impl SerialPortService {
             return false;
         }
 
-        let (filter_scale, auto_paste, paste_opts, is_duplicate, dedup_secs) = {
+        enum FlushDecision {
+            ScaleSuppressed { count: u32 },
+            ScaleConfirmed,
+            Duplicate { dedup_secs: u64 },
+            Deliver { auto_paste: bool, paste_opts: ScanPasteOptions },
+        }
+
+        let decision = {
             let mut guard = svc.inner.lock().unwrap_or_else(|p| p.into_inner());
             if guard.cfg.filter_scale_ports && looks_like_scale_data(&data) {
-                (
-                    true,
-                    false,
-                    ScanPasteOptions::default(),
-                    false,
-                    guard.cfg.deduplicate_seconds,
-                )
+                let (count, should_mark) = guard.scale_streak.record_at(port_name, Instant::now());
+                if should_mark {
+                    guard.scale_streak.reset();
+                    FlushDecision::ScaleConfirmed
+                } else {
+                    FlushDecision::ScaleSuppressed { count }
+                }
             } else {
+                guard.scale_streak.reset();
+
                 let dedup_secs = guard.cfg.deduplicate_seconds;
                 let is_duplicate = dedup_secs > 0
                     && guard.last_scan.as_deref() == Some(data.as_str())
@@ -674,50 +731,65 @@ impl SerialPortService {
                     guard.last_scan_at = Some(Instant::now());
                 }
 
-                (
-                    false,
-                    guard.cfg.auto_paste,
-                    ScanPasteOptions {
-                        post_scan_key: guard.cfg.post_scan_key.clone(),
-                        paste_delay_ms: guard.cfg.paste_delay_ms,
-                        enter_delay_ms: guard.cfg.enter_delay_ms,
-                        restore_clipboard: guard.cfg.restore_clipboard,
-                    },
-                    is_duplicate,
-                    dedup_secs,
-                )
+                if is_duplicate {
+                    FlushDecision::Duplicate { dedup_secs }
+                } else {
+                    FlushDecision::Deliver {
+                        auto_paste: guard.cfg.auto_paste,
+                        paste_opts: ScanPasteOptions {
+                            post_scan_key: guard.cfg.post_scan_key.clone(),
+                            paste_delay_ms: guard.cfg.paste_delay_ms,
+                            enter_delay_ms: guard.cfg.enter_delay_ms,
+                            restore_clipboard: guard.cfg.restore_clipboard,
+                        },
+                    }
+                }
             }
         };
 
-        if filter_scale {
-            let svc_clone = svc.clone();
-            let port_owned = port_name.to_string();
-            let sample = data.chars().take(40).collect::<String>();
-            thread::spawn(move || {
-                svc_clone.mark_port_as_scale(&port_owned, &sample, true);
-                let next_cfg = svc_clone.get_settings();
-                svc_clone.connect(next_cfg);
-            });
-            return true;
+        match decision {
+            FlushDecision::ScaleConfirmed => {
+                let svc_clone = svc.clone();
+                let port_owned = port_name.to_string();
+                let sample = data.chars().take(40).collect::<String>();
+                thread::spawn(move || {
+                    svc_clone.mark_port_as_scale(&port_owned, &sample, true);
+                    let next_cfg = svc_clone.get_settings();
+                    svc_clone.connect(next_cfg);
+                });
+                true
+            }
+            FlushDecision::ScaleSuppressed { count } => {
+                let sample = data.chars().take(40).collect::<String>();
+                logger::warn(format!(
+                    "Bỏ qua dữ liệu nghi là cân trên {port_name} ({count}/{SCALE_STREAK_THRESHOLD}): '{sample}'"
+                ));
+                false
+            }
+            FlushDecision::Duplicate { dedup_secs } => {
+                logger::info(format!(
+                    "Bỏ qua dữ liệu quét trùng lặp trong {dedup_secs}s"
+                ));
+                false
+            }
+            FlushDecision::Deliver {
+                auto_paste,
+                paste_opts,
+            } => {
+                logger::info(format!("Scanned: {data}"));
+
+                if auto_paste {
+                    keyboard::handle_scanned_text(&data, paste_opts);
+                } else {
+                    logger::info(
+                        "Đang tạm dừng tự động dán — chỉ lưu vào lịch sử quét gần nhất.",
+                    );
+                }
+
+                svc.emit_event("scan-received", data);
+                false
+            }
         }
-
-        if is_duplicate {
-            logger::info(format!(
-                "Bỏ qua dữ liệu quét trùng lặp trong {dedup_secs}s"
-            ));
-            return false;
-        }
-
-        logger::info(format!("Scanned: {data}"));
-
-        if auto_paste {
-            keyboard::handle_scanned_text(&data, paste_opts);
-        } else {
-            logger::info("Đang tạm dừng tự động dán — chỉ lưu vào lịch sử quét gần nhất.");
-        }
-
-        svc.emit_event("scan-received", data);
-        false
     }
 
     fn check_connection_health_with_ports(&self, available_ports: &[PortInfo]) {
@@ -888,22 +960,25 @@ fn probe_port_is_scale(port_path: &str, cfg: &AppSettings) -> ProbeOutcome {
     let start = Instant::now();
     let mut buf = [0u8; 512];
     let mut accumulated = String::new();
-    let mut chunk_count = 0usize;
 
     while start.elapsed() < Duration::from_millis(450) {
         match port.read(&mut buf) {
             Ok(n) if n > 0 => {
-                chunk_count += 1;
                 let s = decode_bytes(&buf[..n], &cfg.encoding);
                 accumulated.push_str(&s);
 
+                let mut non_empty_lines = 0usize;
                 for line in accumulated.lines() {
                     let trimmed = line.trim();
-                    if !trimmed.is_empty() && looks_like_scale_data(trimmed) {
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    non_empty_lines += 1;
+                    if looks_like_scale_data(trimmed) {
                         return ProbeOutcome::ScaleDetected(trimmed.to_string());
                     }
                 }
-                if chunk_count >= 3 && !accumulated.contains('|') {
+                if non_empty_lines >= 3 && !accumulated.contains('|') {
                     let sample = accumulated.trim().chars().take(40).collect::<String>();
                     return ProbeOutcome::ScaleDetected(sample);
                 }
@@ -920,9 +995,49 @@ fn probe_port_is_scale(port_path: &str, cfg: &AppSettings) -> ProbeOutcome {
     ProbeOutcome::CleanSilent
 }
 
+/// Parses a scale-style numeric reading: optional single leading sign (`+`, `-`, `=`),
+/// optional spaces after the sign, digits, and at most one decimal separator (`.` or `,`).
+/// Returns `(has_sign_or_eq, has_decimal)` if valid, or `None` otherwise.
+fn parse_scale_number(s: &str) -> Option<(bool, bool)> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let (has_sign, rest) = if let Some(r) = trimmed.strip_prefix(['+', '-', '=']) {
+        (true, r.trim_start())
+    } else {
+        (false, trimmed)
+    };
+    if rest.is_empty() || rest.starts_with(['.', ',']) || rest.ends_with(['.', ',']) {
+        return None;
+    }
+
+    let mut sep_count = 0usize;
+    let mut digit_count = 0usize;
+    for ch in rest.chars() {
+        if ch.is_ascii_digit() {
+            digit_count += 1;
+        } else if ch == '.' || ch == ',' {
+            sep_count += 1;
+            if sep_count > 1 {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    }
+
+    if digit_count == 0 {
+        return None;
+    }
+    Some((has_sign, sep_count == 1))
+}
+
 /// Returns true if the payload strongly matches an electronic scale output
 /// (e.g. `ST,GS,+ 0.000kg`, `=0012.50`, `0.00 kg`, `-0.05 g`, `OL`),
-/// while never misclassifying CCCD QR strings (`|`) or pure integer UIDs/barcodes.
+/// while never misclassifying CCCD QR strings (`|`), dates, phone numbers,
+/// or pure integer UIDs/barcodes.
 pub fn looks_like_scale_data(data: &str) -> bool {
     let trimmed = data.trim();
     if trimmed.is_empty() || trimmed.len() > 48 || trimmed.contains('|') {
@@ -949,22 +1064,15 @@ pub fn looks_like_scale_data(data: &str) -> bool {
     }
 
     // Weight with trailing unit (e.g. "+  0.000kg", "12.50 kg", "-0.5 g", "0.00lb").
-    let has_digit = upper.chars().any(|c| c.is_ascii_digit());
-    if has_digit && upper.len() <= 32 {
+    // Require whitespace, a sign/equals, or a decimal separator so plain alphanumeric
+    // product/lot codes like "00GR", "12KG", "123456G" are never flagged as scale readings.
+    if upper.len() <= 32 {
         let units = ["KG", "GR", "LBS", "LB", "OZ", "MG", "CT", "G"];
         for unit in units {
             if let Some(prefix) = upper.strip_suffix(unit) {
-                let p = prefix.trim_end();
-                if !p.is_empty()
-                    && p.chars().all(|c| {
-                        c.is_ascii_digit()
-                            || c == '.'
-                            || c == ','
-                            || c == '+'
-                            || c == '-'
-                            || c == '='
-                            || c == ' '
-                    })
+                let has_space_before_unit = prefix.ends_with(' ') || prefix.ends_with('\t');
+                if let Some((has_sign, has_decimal)) = parse_scale_number(prefix)
+                    && (has_space_before_unit || has_sign || has_decimal)
                 {
                     return true;
                 }
@@ -973,13 +1081,11 @@ pub fn looks_like_scale_data(data: &str) -> bool {
     }
 
     // Pure signed/decimal scale reading without unit (e.g. "=0000.00", "+001.250", "-  0.05", "0.000").
-    // Pure integer strings (UID/CCCD/barcode) are intentionally NOT matched.
+    // Requires a single decimal separator so dates ("12.02.2026"), phone numbers ("+84912345678"),
+    // and dashed/integer barcodes ("-12345", "001099012345") are not matched.
     if upper.len() <= 16
-        && has_digit
-        && (upper.contains('.') || upper.starts_with('+') || upper.starts_with('-') || upper.starts_with('='))
-        && upper.chars().all(|c| {
-            c.is_ascii_digit() || c == '.' || c == ',' || c == '+' || c == '-' || c == '=' || c == ' '
-        })
+        && let Some((_, has_decimal)) = parse_scale_number(&upper)
+        && has_decimal
     {
         return true;
     }
@@ -1336,6 +1442,39 @@ mod tests {
         assert!(!looks_like_scale_data("001099012345"));
         assert!(!looks_like_scale_data("8938505974192"));
         assert!(!looks_like_scale_data("04A1B2C3D4"));
+        assert!(!looks_like_scale_data("12.02.2026"));
+        assert!(!looks_like_scale_data("192.168.1.1"));
+        assert!(!looks_like_scale_data("+84912345678"));
+        assert!(!looks_like_scale_data("-12345"));
+        assert!(!looks_like_scale_data("=12345"));
+        assert!(!looks_like_scale_data("123456G"));
+        assert!(!looks_like_scale_data("00GR"));
+        assert!(!looks_like_scale_data("00KG"));
+        assert!(!looks_like_scale_data("12MG"));
+        assert!(!looks_like_scale_data("99CT"));
+        assert!(!looks_like_scale_data("05LB"));
+        assert!(!looks_like_scale_data("08OZ"));
+    }
+
+    #[test]
+    fn scale_streak_requires_sustained_stream_before_blacklisting() {
+        let mut streak = ScaleStreak::default();
+        let t0 = Instant::now();
+
+        // Single scan or burst within <150ms must NOT blacklist the port.
+        assert_eq!(streak.record_at("COM3", t0), (1, false));
+        assert_eq!(streak.record_at("COM3", t0 + Duration::from_millis(5)), (2, false));
+        assert_eq!(streak.record_at("COM3", t0 + Duration::from_millis(10)), (3, false));
+
+        // Sustained streaming >=150ms confirms it is a scale.
+        assert_eq!(streak.record_at("COM3", t0 + Duration::from_millis(200)), (4, true));
+
+        // Normal scan resets the streak.
+        streak.reset();
+        assert_eq!(streak.record_at("COM3", t0 + Duration::from_millis(300)), (1, false));
+
+        // Scans spaced beyond SCALE_STREAK_WINDOW do not accumulate.
+        assert_eq!(streak.record_at("COM3", t0 + Duration::from_secs(6)), (1, false));
     }
 
     #[test]

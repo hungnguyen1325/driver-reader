@@ -41,13 +41,16 @@ fn sync_tray_paste_label(state: &AppState, auto_paste: bool) {
 }
 
 fn show_main_window(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
-        let _ = win.set_always_on_top(true);
-        let _ = win.set_always_on_top(false);
-    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = handle.get_webview_window("main") {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+            let _ = win.set_always_on_top(true);
+            let _ = win.set_always_on_top(false);
+        }
+    });
 }
 
 #[tauri::command]
@@ -181,12 +184,13 @@ pub fn run() {
     let no_mutex = args.iter().any(|a| a == "--no-mutex");
     let no_admin = args.iter().any(|a| a == "--no-admin");
     let start_hidden = args.iter().any(|a| a == "--hidden");
+    let is_relaunch = args.iter().any(|a| a == "--relaunch");
 
     logger::info("=== SmartID Reader start ===");
 
     // Single instance guard (Named Mutex + Named Pipe signal).
-    let _instance_guard = if !no_mutex {
-        match single_instance::acquire_or_signal() {
+    let mut _instance_guard = if !no_mutex {
+        match single_instance::acquire_or_signal(is_relaunch) {
             Some(guard) => Some(guard),
             None => return,
         }
@@ -198,14 +202,20 @@ pub fn run() {
     let is_admin = admin::is_running_as_admin();
     logger::info(format!("Admin: {is_admin}"));
 
-    if !is_admin && !no_admin {
+    if !is_admin && !no_admin && !is_relaunch {
         if start_hidden {
             logger::warn("Khởi động nền không có quyền Admin (chạy ở chế độ người dùng thường).");
-        } else if admin::try_relaunch_as_admin(&args) {
-            drop(_instance_guard);
-            logger::info("Relaunching as admin, bye.");
-            return;
         } else {
+            let _relaunch_guard = single_instance::acquire_relaunch_guard();
+            let mut child_args: Vec<String> =
+                args.iter().filter(|a| *a != "--relaunch").cloned().collect();
+            child_args.push("--relaunch".to_string());
+            if admin::try_relaunch_as_admin(&child_args) {
+                drop(_instance_guard.take());
+                logger::info("Relaunching as admin, bye.");
+                return;
+            }
+            drop(_relaunch_guard);
             logger::warn("UAC declined, running without admin.");
             admin::show_message_box(
                 "Cảnh báo quyền hạn",
@@ -214,6 +224,9 @@ pub fn run() {
             );
         }
     }
+
+    // Start Named Pipe server immediately so any duplicate launch during boot restores this instance.
+    let pipe_server = single_instance::start_pipe_server();
 
     let initial_settings = settings::load();
     autostart::set_auto_start(initial_settings.start_with_windows);
@@ -356,7 +369,7 @@ pub fn run() {
 
             // Named pipe server to restore window when another instance launches
             let pipe_app = app_handle.clone();
-            single_instance::start_pipe_server(move || {
+            pipe_server.attach_restore(move || {
                 show_main_window(&pipe_app);
             });
 
